@@ -318,3 +318,19 @@ async def test_payment_lock_is_released_only_by_its_owner(monkeypatch):
     redis.store["provision_lock:ext-9"] = "someone-else"  # our TTL expired, another process took it
     await ff._unlock("ext-9")
     assert redis.store.get("provision_lock:ext-9") == "someone-else"
+
+
+@pytest.mark.parametrize("site", [True, False])
+async def test_site_payment_title_only_for_site_checkout(site):
+    m, deps = make_money()
+    q = await m.checkout.quote(TG, "lite", 1)
+    oid = "6c73bb60-491e-4dce-a243-4e9e0755a95d" if site else None
+    res = await m.checkout.start_checkout(TG, q, site_order_id=oid)
+    rec = await deps.store.get(res.intent.payment_id)
+    deps.payments.succeed(rec.external_id)
+    for source in ("webhook", "recovery"):
+        await m.fulfillment.process(rec.id, source=source)
+    alerts = deps.notifier.to_admins(AdminTopic.PAYMENTS)
+    assert len(alerts) == 1
+    assert "Новая оплата VPN" in alerts[0].text
+    assert ("· Сайт" in alerts[0].text) is site
