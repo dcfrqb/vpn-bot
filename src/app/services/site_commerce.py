@@ -14,7 +14,7 @@ from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from app.domain.models import Entitlement, EntitlementSource
+from app.domain.models import AdminTopic, Entitlement, EntitlementSource
 from app.domain.plans import (
     MENU_PLAN_CODES,
     PLAN_CATALOG,
@@ -339,7 +339,15 @@ class SiteCommerce:
                     paid_at = date(
                         raw.get("captured_at") or raw.get("created_at")
                     ) or date(order["created_at"])
-                    order.setdefault("paid_at", paid_at.isoformat())
+                    # Only enqueue on first verification. Historical orders are polled too.
+                    if not order.get("paid_at"):
+                        order["site_notice_pending"] = True
+                        order["paid_at"] = paid_at.isoformat()
+                    if order.get("site_notice_pending"):
+                        if order["state"] != "fulfilled":
+                            order["state"] = "paid"
+                        await self.store.save_order(order)
+                        await self._notify_paid(order)
                     if order["state"] != "fulfilled":
                         order["state"] = "paid"
                         await self.store.save_order(order)
@@ -358,6 +366,29 @@ class SiteCommerce:
                     raise SiteCommerceError("payment_mismatch", 409)
             await self.store.save_order(order)
             return self.public(order)
+
+    async def _notify_paid(self, order):
+        """Called under the account lock. Claim before sending, retry failed delivery."""
+        from app.domain.texts.checkout import admin_site_paid
+        from app.services.payments.notices import plan_label
+
+        order.pop("site_notice_pending")
+        await self.store.save_order(order)
+        try:
+            text = admin_site_paid(
+                plan_label(order["plan_code"], order["months"]),
+                int(order["amount_rub"]),
+                order["id"],
+            )
+            if await asyncio.wait_for(
+                self.container.notifier.notify_admins(AdminTopic.PAYMENTS, text, html=True),
+                timeout=5,
+            ):
+                return
+        except Exception as exc:
+            logger.warning("site notice order={} error={}", order["id"], type(exc).__name__)
+        order["site_notice_pending"] = True
+        await self.store.save_order(order)
 
     async def _user(self, customer, kind):
         panel_id = customer.get(kind + "_panel_id")
@@ -421,7 +452,8 @@ class SiteCommerce:
                 traffic_limit_strategy=strategy,
                 description=marker,
             )
-        if verified is None or not verified.expire_at or verified.expire_at < target:
+        # Remnawave persists expiry at whole-second precision.
+        if verified is None or not verified.expire_at or verified.expire_at < target.replace(microsecond=0):
             raise SiteCommerceError("provisioning_pending")
         customer[kind + "_panel_id"] = verified.id
         await self.store.save_customer(customer)

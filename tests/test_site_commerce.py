@@ -6,6 +6,7 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -153,7 +154,7 @@ def service():
         YOOKASSA_API_KEY="test_key",
     )
     return SiteCommerce(
-        SimpleNamespace(settings=settings),
+        SimpleNamespace(settings=settings, notifier=SimpleNamespace(notify_admins=AsyncMock(return_value=1))),
         store=Store(),
         provider=Provider(),
         panel=Panel(),
@@ -471,3 +472,38 @@ async def test_refund_of_latest_plan_restores_previous_plan_without_extra_days()
         for u in s.panel.users.values()
     )
     assert (await s.store.customer(ACCOUNT))["plan_code"] == "pro"
+
+async def test_site_notice_retry_and_no_historical_replay():
+    s = service()
+    send = s.container.notifier.notify_admins
+    send.side_effect = [RuntimeError(), 0, 1]
+    order = await start(s)
+    oid = order["id"]
+    await s.refresh(ACCOUNT, oid)
+    send.assert_not_awaited()
+    pay(s, order)
+    assert (await s.refresh(ACCOUNT, oid))["state"] == "fulfilled"
+    await asyncio.gather(*(s.refresh(ACCOUNT, oid) for _ in range(4)))
+    assert send.await_count == 3
+    assert "Новая оплата VPN · Сайт" in send.await_args.args[1]
+    assert oid in send.await_args.args[1]
+    assert s.panel.writes == 1
+    s.store.data[oid]["state"] = "paid"
+    await s.refresh(ACCOUNT, oid)
+    assert send.await_count == 3
+
+
+@pytest.mark.parametrize("lag,expected", [(0, "fulfilled"), (1, "provisioning")])
+async def test_panel_second_precision(lag, expected):
+    s = service()
+    s.clock = lambda: NOW.replace(microsecond=328310)
+    create = s.panel.create_user
+
+    async def rounded(username, **kw):
+        kw["expire_at"] = kw["expire_at"].replace(microsecond=0) - timedelta(seconds=lag)
+        return await create(username, **kw)
+
+    s.panel.create_user = rounded
+    order = await start(s)
+    pay(s, order)
+    assert (await s.refresh(ACCOUNT, order["id"]))["state"] == expected

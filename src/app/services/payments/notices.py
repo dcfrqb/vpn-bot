@@ -133,6 +133,6 @@ class FulfillmentNotices:
             full_name=f"{first} {last}".strip(), username=username, telegram_id=rec.telegram_id,
             plan_label=label, amount=rec.amount, currency=rec.currency, payment_number=max(count, 1),
             total_rub=total, expires_at=await self._expires_at(rec, state) if rec.kind != "gift" else None,
-            external_id=rec.external_id, method=method,
+            external_id=rec.external_id, method=method, from_site=bool(rec.meta.get("site_order_id")),
         )
 

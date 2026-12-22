@@ -313,7 +313,7 @@ GIFT_PENDING = GIFT_PENDING_SCREEN.html()
 
 def admin_paid(*, full_name: str, username: str, telegram_id: int, plan_label: str, amount: Money,
                currency: str, payment_number: int, total_rub: Money, expires_at: Optional[datetime],
-               external_id: str, method: str) -> str:
+               external_id: str, method: str, from_site: bool = False) -> str:
     """HTML, built through the screen kit (``ui.admin_alert``; Notifier html=True)."""
     count = ("🟢 Новый клиент · 1-я оплата" if payment_number <= 1
              else f"🔁 Постоянный клиент · {int(payment_number)}-я оплата")
@@ -322,7 +322,7 @@ def admin_paid(*, full_name: str, username: str, telegram_id: int, plan_label: s
     if expires_at:
         lines.append(ui.field("Действует до", fmt_date_msk(expires_at)))
     return ui.admin_alert(
-        "Новая оплата VPN", emoji="💰",
+        "Новая оплата VPN · Сайт" if from_site else "Новая оплата VPN", emoji="💰",
         who=ui.who_block(name=full_name or "Без имени", username=username, telegram_id=telegram_id),
         lines=lines,
         sections=[ui.block(count, ui.field("Всего с клиента", fmt_rub(total_rub)))],
@@ -595,3 +595,10 @@ def admin_blocked_user_pay(*, telegram_id: int, plan_code: str, reason: str) -> 
     return ui.admin_alert("Заблокированный пользователь пытался оплатить", emoji="⛔",
                           who=ui.who_block(name=None, username=None, telegram_id=telegram_id),
                           lines=[ui.field("Тариф", plan_code), ui.field("Причина", reason or "-")]).html()
+
+def admin_site_paid(plan: str, amount: Money, order_id: str) -> str:
+    return ui.admin_alert(
+        "Новая оплата VPN · Сайт", emoji="💰",
+        lines=[ui.field("Тариф", plan), ui.field("Сумма", fmt_rub(amount)),
+               ui.field("Способ", "ЮKassa"), ui.field("Заказ", h(order_id))],
+    ).html()
